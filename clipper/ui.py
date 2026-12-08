@@ -13,6 +13,7 @@ import numpy as np
 
 from clipper.config import CLIPS_DIR, LOOK_PRESETS, load_config, save_config
 from clipper.doctor import run_doctor
+from clipper.facecam import auto_detect_facecam
 from clipper.pipeline import download_vod_if_url, process_single_moment, run_pipeline
 from clipper.renderer import render_short
 from clipper.uploader import finish_auth_with_code, get_auth_url, upload_short_private
@@ -77,10 +78,36 @@ def update_box_preview(fx: int, fy: int, fw: int, fh: int):
     return _draw_facecam_box(frame, [fx, fy, fw, fh])
 
 
+LAYOUT_CHOICES = [
+    ("Gameplay Top + Face Bottom", "bottom"),
+    ("Face Top + Gameplay Bottom", "stack"),
+    ("Floating Face (Bottom-Right)", "pip_br"),
+    ("Floating Face (Bottom-Left)", "pip_bl"),
+    ("Floating Face (Top-Right)", "pip_tr"),
+    ("Floating Face (Top-Left)", "pip_tl"),
+    ("Circle Facecam", "circle"),
+    ("Blurred Full Frame (No Facecam)", "blur"),
+]
+
+
+def auto_detect_and_preview(source: str, at_seconds: float):
+    video_path, _ = download_vod_if_url(source)
+    box = auto_detect_facecam(video_path)
+    img, _ = grab_preview_frame(source, at_seconds)
+    frame = _CLICK_STATE.get("frame")
+    if frame is not None and box[2] > 0:
+        img = _draw_facecam_box(frame, box)
+        msg = f"Auto-detected facecam: x={box[0]}, y={box[1]}, w={box[2]}, h={box[3]}. Click 'Save Settings' or click image to adjust."
+    else:
+        msg = "No persistent corner facecam detected automatically. Click top-left then bottom-right on the image to set manually."
+    return img, box[0], box[1], box[2], box[3], msg
+
+
 def save_setup_settings(
     game: str,
     language: str,
     watermark: str,
+    layout: str,
     fx: int,
     fy: int,
     fw: int,
@@ -91,6 +118,7 @@ def save_setup_settings(
     cfg["project"]["game"] = game.strip() or "GTA 6"
     cfg["project"]["language"] = language.strip() or "Hinglish"
     cfg["project"]["watermark"] = watermark.strip()
+    cfg["render"]["layout"] = layout
     cfg["render"]["facecam_box"] = [int(fx), int(fy), int(fw), int(fh)]
     cfg["gemini"]["channel_url"] = channel_url.strip()
     save_config(cfg)
@@ -109,20 +137,31 @@ def list_generated_clips() -> list[tuple[str, str]]:
 
 def load_clip_details(clip_id: str):
     if not clip_id:
-        return None, "", "", "", "", "neon_yellow"
+        return None, "", "", "", "", "", "neon_yellow", "bottom"
     meta = json.loads((CLIPS_DIR / f"{clip_id}.json").read_text(encoding="utf-8"))
     captions_text = json.dumps(meta.get("captions", []), indent=2, ensure_ascii=False)
+    cfg = load_config()
     return (
         meta["video_path"],
         meta["title"],
+        meta.get("hook", ""),
         " ".join(meta.get("hashtags", [])),
-        f"Score: {meta['score']}/10 | Mood: {meta['mood']} | {meta.get('reason', '')}",
+        f"Score: {meta['score']}/10 | Mood: {meta['mood']} | Excite: {meta.get('excite_score', 0)} | {meta.get('reason', '')}",
         captions_text,
         "neon_yellow",
+        cfg["render"].get("layout", "bottom"),
     )
 
 
-def rerender_clip(clip_id: str, title: str, hashtags_str: str, captions_json: str, look_key: str):
+def rerender_clip(
+    clip_id: str,
+    title: str,
+    hook_text: str,
+    hashtags_str: str,
+    captions_json: str,
+    look_key: str,
+    layout_key: str,
+):
     if not clip_id:
         return None, "Select a clip first."
     meta_path = CLIPS_DIR / f"{clip_id}.json"
@@ -130,13 +169,22 @@ def rerender_clip(clip_id: str, title: str, hashtags_str: str, captions_json: st
     captions = json.loads(captions_json)
     cfg = load_config()
     out_mp4 = Path(meta["video_path"])
-    render_short(Path(meta["raw_path"]), out_mp4, captions, cfg, look_key=look_key)
+    render_short(
+        Path(meta["raw_path"]),
+        out_mp4,
+        captions,
+        cfg,
+        look_key=look_key,
+        layout=layout_key,
+        hook_text=hook_text,
+    )
 
     meta["title"] = title
+    meta["hook"] = hook_text
     meta["hashtags"] = hashtags_str.split()
     meta["captions"] = captions
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-    return str(out_mp4), f"Re-rendered {clip_id} with look '{look_key}'!"
+    return str(out_mp4), f"Re-rendered {clip_id} (look={look_key}, layout={layout_key})!"
 
 
 def export_all_clips_zip() -> str:
@@ -175,6 +223,7 @@ def build_ui() -> gr.Blocks:
                 )
                 frame_time = gr.Number(label="Preview at (seconds)", value=60)
                 grab_btn = gr.Button("Grab Frame", variant="primary")
+                auto_fc_btn = gr.Button("Auto-Detect Facecam")
 
             preview_img = gr.Image(
                 label="Click Top-Left then Bottom-Right of your Facecam",
@@ -191,6 +240,11 @@ def build_ui() -> gr.Blocks:
             with gr.Row():
                 game_in = gr.Textbox(label="Game Name", value=cfg["project"]["game"])
                 lang_in = gr.Textbox(label="Spoken Language", value=cfg["project"]["language"])
+                layout_in = gr.Dropdown(
+                    label="Short Layout",
+                    choices=LAYOUT_CHOICES,
+                    value=cfg["render"].get("layout", "bottom"),
+                )
                 watermark_in = gr.Textbox(
                     label="Custom Watermark (optional, leave blank for none)",
                     value=cfg["project"].get("watermark", ""),
@@ -209,6 +263,11 @@ def build_ui() -> gr.Blocks:
             grab_btn.click(
                 grab_preview_frame, [src_input, frame_time], [preview_img, click_status]
             )
+            auto_fc_btn.click(
+                auto_detect_and_preview,
+                [src_input, frame_time],
+                [preview_img, fx_in, fy_in, fw_in, fh_in, click_status],
+            )
             preview_img.select(
                 on_image_click,
                 [fx_in, fy_in, fw_in, fh_in],
@@ -219,7 +278,7 @@ def build_ui() -> gr.Blocks:
 
             save_btn.click(
                 save_setup_settings,
-                [game_in, lang_in, watermark_in, fx_in, fy_in, fw_in, fh_in, channel_in],
+                [game_in, lang_in, watermark_in, layout_in, fx_in, fy_in, fw_in, fh_in, channel_in],
                 [setup_out],
             )
             doc_btn.click(lambda: run_doctor()[1], outputs=[setup_out])
@@ -268,13 +327,20 @@ def build_ui() -> gr.Blocks:
                 with gr.Column():
                     score_info = gr.Textbox(label="AI Score & Mood", interactive=False)
                     title_edit = gr.Textbox(label="Title")
+                    hook_edit = gr.Textbox(label="Opening Hook Banner (top, first 4.5s)")
                     hash_edit = gr.Textbox(label="Hashtags")
-                    look_dd = gr.Dropdown(
-                        label="Visual Look",
-                        choices=list(LOOK_PRESETS.keys()),
-                        value="neon_yellow",
-                    )
-                    captions_edit = gr.Textbox(label="Captions JSON (editable)", lines=10)
+                    with gr.Row():
+                        look_dd = gr.Dropdown(
+                            label="Visual Look",
+                            choices=list(LOOK_PRESETS.keys()),
+                            value="neon_yellow",
+                        )
+                        layout_dd = gr.Dropdown(
+                            label="Layout",
+                            choices=LAYOUT_CHOICES,
+                            value=cfg["render"].get("layout", "bottom"),
+                        )
+                    captions_edit = gr.Textbox(label="Captions JSON (editable)", lines=9)
                     with gr.Row():
                         rerender_btn = gr.Button("Re-Render Clip", variant="primary")
                         yt_btn = gr.Button("Upload to YouTube (Private)")
@@ -286,11 +352,11 @@ def build_ui() -> gr.Blocks:
             clip_dropdown.change(
                 load_clip_details,
                 [clip_dropdown],
-                [clip_video, title_edit, hash_edit, score_info, captions_edit, look_dd],
+                [clip_video, title_edit, hook_edit, hash_edit, score_info, captions_edit, look_dd, layout_dd],
             )
             rerender_btn.click(
                 rerender_clip,
-                [clip_dropdown, title_edit, hash_edit, captions_edit, look_dd],
+                [clip_dropdown, title_edit, hook_edit, hash_edit, captions_edit, look_dd, layout_dd],
                 [clip_video, review_status],
             )
             zip_btn.click(export_all_clips_zip, outputs=[zip_file])

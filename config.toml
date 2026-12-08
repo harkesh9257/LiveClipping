@@ -50,10 +50,14 @@ width = 1080
 height = 1920
 fps = 30
 loudness_lufs = -14
+# Layout: "bottom" (gameplay top, face bottom), "stack" (face top, gameplay bottom),
+# "pip_br", "pip_bl", "pip_tr", "pip_tl", "circle", or "blur"
+layout = "bottom"
 # Facecam crop box in source video pixels: [x, y, width, height]. [0, 0, 0, 0] = no facecam crop
 facecam_box = [0, 0, 0, 0]
 show_game_tag = true
 game_tag_sec = 2.0
+hook_duration_sec = 4.5
 swear_filter = true
 random_look = true
 selected_look = "neon_yellow"

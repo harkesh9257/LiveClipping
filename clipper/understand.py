@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ClipAnalysis:
     title: str
+    hook: str
     hashtags: list[str]
     mood: str
     score: int
@@ -70,6 +71,7 @@ Here are the Whisper word timings (seconds) for reference:
 Return ONLY valid JSON with this exact schema:
 {{
   "title": "Short punchy YouTube Shorts title (always mention {game}, never guess another game)",
+  "hook": "3-5 WORD ALL-CAPS OPENING HOOK BANNER",
   "hashtags": ["#Shorts", "#GTA6", "..."],
   "mood": "funny | hype | fail | shock | wholesome",
   "score": 1,
@@ -137,6 +139,7 @@ def analyze_clip_with_gemini(
                 ]
                 return ClipAnalysis(
                     title=str(raw.get("title", f"{cfg['project']['game']} Moment!")),
+                    hook=str(raw.get("hook", "")).strip(),
                     hashtags=[str(h) for h in raw.get("hashtags", ["#Shorts", "#GTA6"])],
                     mood=str(raw.get("mood", "hype")),
                     score=max(1, min(10, int(raw.get("score", 5)))),

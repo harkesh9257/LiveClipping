@@ -58,8 +58,9 @@ def build_ass_subtitles(
     look: dict[str, Any],
     cfg: dict[str, Any],
     out_ass: Path,
+    hook_text: str = "",
 ) -> None:
-    """Generate ASS subtitle file with 2-3 words at a time, active word highlighted."""
+    """Generate ASS subtitle file with 2-3 words at a time, active word highlighted, plus optional hook."""
     render_cfg = cfg["render"]
     w = int(render_cfg["width"])
     h = int(render_cfg["height"])
@@ -68,6 +69,7 @@ def build_ass_subtitles(
     game_name = cfg["project"].get("game", "GTA 6")
     show_game_tag = bool(render_cfg.get("show_game_tag", True))
     game_tag_sec = float(render_cfg.get("game_tag_sec", 2.0))
+    hook_dur = float(render_cfg.get("hook_duration_sec", 4.5))
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -79,6 +81,7 @@ WrapStyle: 2
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{look['font_name']},{look['font_size']},{look['primary_color']},{look['highlight_color']},{look['outline_color']},&H80000000,-1,0,0,0,100,100,0,0,1,5,2,5,80,80,0,1
 Style: Tag,Arial Black,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,8,40,40,150,1
+Style: Hook,Arial Black,62,&H00FFFFFF,&H00FFFFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,0,0,3,14,0,8,60,60,210,1
 Style: Watermark,Arial,32,&H80FFFFFF,&H80FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,2,40,40,220,1
 
 [Events]
@@ -89,6 +92,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if show_game_tag and game_name:
         events.append(
             f"Dialogue: 1,0:00:00.00,{_fmt_ass_time(game_tag_sec)},Tag,,0,0,0,,{game_name}"
+        )
+
+    if hook_text.strip():
+        clean_hook = hook_text.strip().upper().replace("\n", " ")
+        events.append(
+            f"Dialogue: 3,0:00:00.00,{_fmt_ass_time(hook_dur)},Hook,,0,0,0,,{{\\fad(120,180)}}{clean_hook}"
         )
 
     if watermark:
@@ -197,8 +206,10 @@ def render_short(
     captions: list[dict[str, Any]],
     cfg: dict[str, Any],
     look_key: str | None = None,
+    layout: str | None = None,
+    hook_text: str = "",
 ) -> Path:
-    """Render a 1080x1920 30fps Short with gameplay top, facecam bottom, captions, and -14 LUFS."""
+    """Render a 1080x1920 30fps Short with selectable layout, captions, hook, and -14 LUFS."""
     render_cfg = cfg["render"]
     w = int(render_cfg["width"])
     h = int(render_cfg["height"])
@@ -206,6 +217,7 @@ def render_short(
     fps = int(render_cfg["fps"])
     lufs = int(render_cfg.get("loudness_lufs", -14))
     facecam_box = [int(v) for v in render_cfg.get("facecam_box", [0, 0, 0, 0])]
+    layout_mode = layout or str(render_cfg.get("layout", "bottom"))
 
     if look_key is None:
         if render_cfg.get("random_look", True):
@@ -217,14 +229,51 @@ def render_short(
     src_w, src_h = _get_video_dimensions(raw_clip_path)
     gx, gy, gw, gh = _compute_gameplay_crop(src_w, src_h, facecam_box)
     fx, fy, fw, fh = facecam_box
-    has_facecam = fw > 0 and fh > 0
+    has_facecam = fw > 0 and fh > 0 and layout_mode != "blur"
 
     with tempfile.TemporaryDirectory() as tmpdir:
         ass_path = Path(tmpdir) / "captions.ass"
-        build_ass_subtitles(captions, look, cfg, ass_path)
+        build_ass_subtitles(captions, look, cfg, ass_path, hook_text=hook_text)
         ass_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
 
-        if has_facecam:
+        if not has_facecam:
+            filter_complex = (
+                f"[0:v]split=2[bg][fg];"
+                f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
+                f"crop={w}:{h},boxblur=25:5[blurred];"
+                f"[fg]scale={w}:-2:force_original_aspect_ratio=decrease[game];"
+                f"[blurred][game]overlay=(W-w)/2:(H-h)/2,ass='{ass_escaped}'[v]"
+            )
+        elif layout_mode == "stack":
+            filter_complex = (
+                f"[0:v]crop={fw}:{fh}:{fx}:{fy},"
+                f"scale={w}:{half_h}:force_original_aspect_ratio=increase,"
+                f"crop={w}:{half_h}[top];"
+                f"[0:v]crop={gw}:{gh}:{gx}:{gy},"
+                f"scale={w}:{half_h}:force_original_aspect_ratio=increase,"
+                f"crop={w}:{half_h}[bot];"
+                f"[top][bot]vstack=inputs=2,ass='{ass_escaped}'[v]"
+            )
+        elif layout_mode in ("pip_tl", "pip_tr", "pip_bl", "pip_br", "circle"):
+            pip_w = 340
+            pip_h = 340 if layout_mode == "circle" else 300
+            px = w - pip_w - 36 if layout_mode in ("pip_tr", "pip_br") else 36
+            py = h - pip_h - 220 if layout_mode in ("pip_bl", "pip_br") else 90
+            circle_mask = (
+                ",format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':"
+                "a='if(lte(pow(X-W/2,2)+pow(Y-H/2,2),pow(min(W,H)/2,2)),255,0)'"
+                if layout_mode == "circle"
+                else ""
+            )
+            filter_complex = (
+                f"[0:v]crop={gw}:{gh}:{gx}:{gy},"
+                f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}[game];"
+                f"[0:v]crop={fw}:{fh}:{fx}:{fy},"
+                f"scale={pip_w}:{pip_h}:force_original_aspect_ratio=increase,"
+                f"crop={pip_w}:{pip_h}{circle_mask}[cam];"
+                f"[game][cam]overlay={px}:{py}:shortest=1,ass='{ass_escaped}'[v]"
+            )
+        else:  # "bottom" (default: gameplay top, facecam bottom)
             filter_complex = (
                 f"[0:v]crop={gw}:{gh}:{gx}:{gy},"
                 f"scale={w}:{half_h}:force_original_aspect_ratio=increase,"
@@ -233,14 +282,6 @@ def render_short(
                 f"scale={w}:{half_h}:force_original_aspect_ratio=increase,"
                 f"crop={w}:{half_h}[bot];"
                 f"[top][bot]vstack=inputs=2,ass='{ass_escaped}'[v]"
-            )
-        else:
-            filter_complex = (
-                f"[0:v]split=2[bg][fg];"
-                f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
-                f"crop={w}:{h},boxblur=25:5[blurred];"
-                f"[fg]scale={w}:-2:force_original_aspect_ratio=decrease[game];"
-                f"[blurred][game]overlay=(W-w)/2:(H-h)/2,ass='{ass_escaped}'[v]"
             )
 
         encoder = _pick_video_encoder()

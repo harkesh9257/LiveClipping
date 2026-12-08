@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from clipper.config import CLIPS_DIR, RAW_DIR, ensure_dirs, load_config
+from clipper.excite import score_excitement
 from clipper.renderer import render_short
 from clipper.transcriber import snap_to_pauses, transcribe_words
 from clipper.understand import analyze_clip_with_gemini
@@ -111,9 +112,16 @@ def process_single_moment(
         words = transcribe_words(raw_path, cfg)
 
     analysis = analyze_clip_with_gemini(raw_path, words, cfg)
+    excite_val = score_excitement(words, max(1.0, snap_end - snap_start))
 
     out_mp4 = CLIPS_DIR / f"{clip_id}.mp4"
-    render_short(raw_path, out_mp4, analysis.captions, cfg)
+    render_short(
+        raw_path,
+        out_mp4,
+        analysis.captions,
+        cfg,
+        hook_text=analysis.hook,
+    )
 
     meta = {
         "clip_id": clip_id,
@@ -122,9 +130,11 @@ def process_single_moment(
         "timestamp": moment.timestamp,
         "reasons": moment.reasons,
         "title": analysis.title,
+        "hook": analysis.hook,
         "hashtags": analysis.hashtags,
         "mood": analysis.mood,
         "score": analysis.score,
+        "excite_score": round(excite_val, 2),
         "reason": analysis.reason,
         "captions": analysis.captions,
         "full_stream_url": full_stream_url,
