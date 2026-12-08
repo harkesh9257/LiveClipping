@@ -1,0 +1,66 @@
+# GTA 6 AI Clipper Configuration
+# Edit settings here or use the Web GUI.
+
+[project]
+game = "GTA 6"
+language = "Hinglish"
+# Optional custom watermark handle (e.g. "@yourhandle"). Leave empty "" for no watermark.
+watermark = ""
+
+[triggers]
+# Shout detection: dB above your 3-minute normal speaking level
+shout_db_above_normal = 13.0
+# Minimum absolute dB required to trigger a shout
+shout_floor_db = -13.0
+# Only frames above this dB count as "you talking" for baseline learning
+talking_floor_db = -30.0
+# Clip window around the moment
+clip_before_sec = 38.0
+clip_after_sec = 14.0
+# Merge triggers within this many seconds into one moment
+cooldown_sec = 40.0
+
+# YouTube Chat Replay triggers (used when input is a YouTube VOD URL)
+chat_bucket_sec = 10
+chat_multiplier = 2.5
+chat_min_messages = 5
+chat_warmup_sec = 300
+chat_delay_sec = 12.0
+hype_words = ["clip", "clip it", "lol", "omg"]
+hype_min_matches = 4
+
+[whisper]
+# Model used on NVIDIA GPU (e.g. Kaggle T4) vs CPU
+model_gpu = "large-v3"
+model_cpu = "large-v3-turbo"
+# Minimum silence duration (seconds) to snap clip start/end so words are never cut
+pause_min_sec = 0.25
+
+[gemini]
+# Current Flash model that supports audio input
+model = "gemini-2.5-flash"
+# Retry wait times in minutes if Gemini is busy or rate-limited
+retry_delays_min = [3, 6, 12, 20, 30]
+# Optional YouTube channel URL for style reference
+channel_url = ""
+reference_region = "Hindi"
+
+[render]
+width = 1080
+height = 1920
+fps = 30
+loudness_lufs = -14
+# Facecam crop box in source video pixels: [x, y, width, height]. [0, 0, 0, 0] = no facecam crop
+facecam_box = [0, 0, 0, 0]
+show_game_tag = true
+game_tag_sec = 2.0
+swear_filter = true
+random_look = true
+selected_look = "neon_yellow"
+
+[youtube]
+auto_upload = false
+min_score = 6
+privacy = "private"
+max_daily_uploads = 70
+upload_speed_mbps = 6
